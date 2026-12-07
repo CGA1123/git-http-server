@@ -2,7 +2,7 @@ FROM golang:1.25-alpine AS builder
 
 WORKDIR /build
 COPY go.mod ./
-COPY main.go ./
+COPY *.go ./
 
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o git-http-server .
 
