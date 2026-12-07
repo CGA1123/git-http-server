@@ -24,3 +24,14 @@ git-http-server -root /path/to/repos -port 9418
 
 - `-root` - Root directory containing Git repositories (default: `.`)
 - `-port` - Port to listen on (default: `9418`)
+
+## Web UI
+
+Visiting the server in a browser lists repositories. Each repository has pages
+for recent commits and for browsing its files:
+
+- `/<namespace>/<repo>` - repository overview and recent commits
+- `/<namespace>/<repo>/commit/<sha>` - a single commit and its diff
+- `/<namespace>/<repo>/tree/<ref>/<path>` - directory listing at a branch, tag or commit
+- `/<namespace>/<repo>/blob/<ref>/<path>` - file contents with line numbers
+- `/<namespace>/<repo>/raw/<ref>/<path>` - raw file contents

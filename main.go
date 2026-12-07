@@ -43,17 +43,10 @@ func main() {
 		gitHTTPBackend: gitPath,
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", handleHealthz)
-	mux.HandleFunc("GET /{$}", handler.handleRepoList)
-	mux.HandleFunc("GET /{namespace}/{repo}/commit/{sha}", handler.handleCommitInfo)
-	mux.HandleFunc("GET /{namespace}/{repo}", handler.handleRepoInfo)
-	mux.HandleFunc("/", handler.handleGitBackend)
-
 	addr := fmt.Sprintf(":%d", *port)
 	server := &http.Server{
 		Addr:    addr,
-		Handler: loggingMiddleware(mux),
+		Handler: loggingMiddleware(newMux(handler)),
 	}
 
 	// Handle shutdown signals
@@ -80,6 +73,19 @@ func main() {
 
 	<-done
 	log.Println("server stopped")
+}
+
+func newMux(handler *gitHTTPHandler) *http.ServeMux {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", handleHealthz)
+	mux.HandleFunc("GET /{$}", handler.handleRepoList)
+	mux.HandleFunc("GET /{namespace}/{repo}/commit/{sha}", handler.handleCommitInfo)
+	mux.HandleFunc("GET /{namespace}/{repo}/tree/{rest...}", handler.handleTree)
+	mux.HandleFunc("GET /{namespace}/{repo}/blob/{rest...}", handler.handleBlob)
+	mux.HandleFunc("GET /{namespace}/{repo}/raw/{rest...}", handler.handleRaw)
+	mux.HandleFunc("GET /{namespace}/{repo}", handler.handleRepoInfo)
+	mux.HandleFunc("/", handler.handleGitBackend)
+	return mux
 }
 
 type gitHTTPHandler struct {
@@ -337,6 +343,7 @@ type repoInfo struct {
 	FullPath     string
 	LatestCommit string
 	CloneURL     string
+	BrowseURL    string
 	Commits      []commitInfo
 }
 
@@ -390,6 +397,10 @@ func (h *gitHTTPHandler) getRepoInfo(namespace, name, host string) (*repoInfo, e
 	scheme := "http"
 	if host != "" {
 		info.CloneURL = fmt.Sprintf("%s://%s/%s/%s.git", scheme, host, namespace, name)
+	}
+
+	if ref, err := defaultBranch(repoPath); err == nil {
+		info.BrowseURL = browseHref(namespace, name, "tree", ref, "")
 	}
 
 	// Get latest commit
@@ -508,6 +519,7 @@ var repoInfoTemplate = template.Must(template.New("info").Parse(`<!DOCTYPE html>
         <span class="label">Clone URL:</span>
         <code class="value">git clone {{.CloneURL}}</code>
     </div>
+    {{if .BrowseURL}}<p><a href="{{.BrowseURL}}">Browse files &rarr;</a></p>{{end}}
     <h2>Recent Commits</h2>
     {{if .Commits}}
     <ul class="commits">
@@ -549,6 +561,7 @@ var commitDetailTemplate = template.Must(template.New("commit").Parse(`<!DOCTYPE
 <body>
     <p class="breadcrumb"><a href="/">&larr; Repositories</a> / <a href="/{{.FullPath}}">{{.FullPath}}</a></p>
     <h1>Commit {{.ShortHash}}</h1>
+    <p><a href="/{{.FullPath}}/tree/{{.Hash}}">Browse files at this commit &rarr;</a></p>
     <div class="meta">
         <div class="meta-row"><span class="meta-label">Commit:</span> <span class="hash">{{.Hash}}</span></div>
         <div class="meta-row"><span class="meta-label">Author:</span> {{.Author}} &lt;{{.Email}}&gt;</div>

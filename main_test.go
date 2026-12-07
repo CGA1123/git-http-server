@@ -262,13 +262,7 @@ func setupTestHandlerWithRoot(t *testing.T, root string) http.Handler {
 		gitHTTPBackend: gitPath,
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", handleHealthz)
-	mux.HandleFunc("GET /{$}", handler.handleRepoList)
-	mux.HandleFunc("GET /{namespace}/{repo}", handler.handleRepoInfo)
-	mux.HandleFunc("/", handler.handleGitBackend)
-
-	return loggingMiddleware(mux)
+	return loggingMiddleware(newMux(handler))
 }
 
 func runGit(t *testing.T, dir string, args ...string) {
