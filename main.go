@@ -8,10 +8,12 @@ import (
 	"log"
 	"net/http"
 	"net/http/cgi"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -80,6 +82,7 @@ func newMux(handler *gitHTTPHandler) *http.ServeMux {
 	mux.HandleFunc("GET /healthz", handleHealthz)
 	mux.HandleFunc("GET /{$}", handler.handleRepoList)
 	mux.HandleFunc("GET /{namespace}/{repo}/commit/{sha}", handler.handleCommitInfo)
+	mux.HandleFunc("GET /{namespace}/{repo}/commits", handler.handleCommits)
 	mux.HandleFunc("GET /{namespace}/{repo}/tree/{rest...}", handler.handleTree)
 	mux.HandleFunc("GET /{namespace}/{repo}/blob/{rest...}", handler.handleBlob)
 	mux.HandleFunc("GET /{namespace}/{repo}/raw/{rest...}", handler.handleRaw)
@@ -131,6 +134,18 @@ func (h *gitHTTPHandler) handleRepoInfo(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		http.Error(w, "repository not found", http.StatusNotFound)
 		return
+	}
+
+	// Repositories with commits open on the file browser for the default
+	// branch; empty ones show the clone instructions instead.
+	if repoPath, err := h.repoDir(namespace, name); err == nil {
+		if ref, err := defaultBranch(repoPath); err == nil {
+			if _, commit, _, err := resolveRefAndPath(repoPath, ref); err == nil {
+				t := &browseTarget{namespace: namespace, name: name, repoPath: repoPath, ref: ref, commit: commit}
+				renderTree(w, t, info)
+				return
+			}
+		}
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -343,8 +358,6 @@ type repoInfo struct {
 	FullPath     string
 	LatestCommit string
 	CloneURL     string
-	BrowseURL    string
-	Commits      []commitInfo
 }
 
 func (h *gitHTTPHandler) listRepositories() ([]repoInfo, error) {
@@ -399,10 +412,6 @@ func (h *gitHTTPHandler) getRepoInfo(namespace, name, host string) (*repoInfo, e
 		info.CloneURL = fmt.Sprintf("%s://%s/%s/%s.git", scheme, host, namespace, name)
 	}
 
-	if ref, err := defaultBranch(repoPath); err == nil {
-		info.BrowseURL = browseHref(namespace, name, "tree", ref, "")
-	}
-
 	// Get latest commit
 	cmd := exec.Command("git", "-C", repoPath, "log", "-1", "--format=%H %s", "--all")
 	if out, err := cmd.Output(); err == nil {
@@ -411,28 +420,101 @@ func (h *gitHTTPHandler) getRepoInfo(namespace, name, host string) (*repoInfo, e
 		info.LatestCommit = "(no commits yet)"
 	}
 
-	// Get 10 latest commits on default branch
-	cmd = exec.Command("git", "-C", repoPath, "log", "-10", "--format=%H%x00%s%x00%cI", "HEAD")
-	if out, err := cmd.Output(); err == nil {
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		for _, line := range lines {
-			if line == "" {
-				continue
-			}
-			parts := strings.SplitN(line, "\x00", 3)
-			if len(parts) == 3 {
-				info.Commits = append(info.Commits, commitInfo{
-					Hash:      parts[0][:7],
-					FullHash:  parts[0],
-					Message:   parts[1],
-					Timestamp: parts[2],
-				})
-			}
-		}
-	}
-
 	return info, nil
 }
+
+// listCommits returns up to n commits reachable from HEAD, newest first.
+func listCommits(repoPath string, n int) []commitInfo {
+	var commits []commitInfo
+	cmd := exec.Command("git", "-C", repoPath, "log", "-"+strconv.Itoa(n), "--format=%H%x00%s%x00%cI", "HEAD")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		parts := strings.SplitN(line, "\x00", 3)
+		if len(parts) == 3 {
+			commits = append(commits, commitInfo{
+				Hash:      parts[0][:7],
+				FullHash:  parts[0],
+				Message:   parts[1],
+				Timestamp: parts[2],
+			})
+		}
+	}
+	return commits
+}
+
+type commitsPageData struct {
+	FullPath string
+	RepoHref string
+	Ref      string
+	Commits  []commitInfo
+}
+
+// handleCommits lists the most recent commits on the default branch.
+func (h *gitHTTPHandler) handleCommits(w http.ResponseWriter, r *http.Request) {
+	namespace := r.PathValue("namespace")
+	name := r.PathValue("repo")
+
+	if strings.HasSuffix(name, ".git") {
+		target := "/" + url.PathEscape(namespace) + "/" + url.PathEscape(strings.TrimSuffix(name, ".git")) + "/commits"
+		http.Redirect(w, r, target, http.StatusMovedPermanently)
+		return
+	}
+
+	repoPath, err := h.repoDir(namespace, name)
+	if err != nil {
+		http.Error(w, "repository not found", http.StatusNotFound)
+		return
+	}
+
+	data := commitsPageData{
+		FullPath: namespace + "/" + name,
+		RepoHref: "/" + url.PathEscape(namespace) + "/" + url.PathEscape(name),
+		Commits:  listCommits(repoPath, maxCommitsListed),
+	}
+	if ref, err := defaultBranch(repoPath); err == nil {
+		data.Ref = ref
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := commitsTemplate.Execute(w, data); err != nil {
+		log.Printf("template error: %v", err)
+	}
+}
+
+// maxCommitsListed is how many commits the /commits page shows.
+const maxCommitsListed = 50
+
+var commitsTemplate = template.Must(template.New("commits").Parse(`<!DOCTYPE html>
+<html>
+<head>
+    <title>Commits - {{.FullPath}}</title>
+    <style>` + browseStyles + `</style>
+</head>
+<body>
+    <p class="breadcrumb"><a href="/">&larr; Repositories</a> / <a href="{{.RepoHref}}">{{.FullPath}}</a></p>
+    <h1>Commits</h1>
+    {{if .Ref}}<div class="ref-bar"><span>Ref:</span> <span class="ref">{{.Ref}}</span></div>{{end}}
+    <div class="box">
+        {{if .Commits}}
+        <ul class="commits">
+            {{range .Commits}}
+            <li>
+                <a class="ref" href="{{$.RepoHref}}/commit/{{.FullHash}}">{{.Hash}}</a>
+                <span class="msg" title="{{.Message}}">{{.Message}}</span>
+                <span class="time">{{.Timestamp}}</span>
+            </li>
+            {{end}}
+        </ul>
+        {{else}}
+        <div class="notice">No commits yet.</div>
+        {{end}}
+    </div>
+</body>
+</html>
+`))
 
 type repoListData struct {
 	Repos   []repoInfo
@@ -505,11 +587,6 @@ var repoInfoTemplate = template.Must(template.New("info").Parse(`<!DOCTYPE html>
         .value { font-family: monospace; background: #f6f8fa; padding: 8px 12px; border-radius: 4px; display: block; margin-top: 5px; word-break: break-all; }
         a { color: #0366d6; text-decoration: none; }
         a:hover { text-decoration: underline; }
-        .commits { list-style: none; padding: 0; }
-        .commits li { padding: 10px 0; border-bottom: 1px solid #f0f0f0; display: flex; align-items: center; }
-        .commit-hash { font-family: monospace; background: #f6f8fa; padding: 2px 6px; border-radius: 3px; font-size: 0.9em; flex-shrink: 0; }
-        .commit-message { margin-left: 10px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .commit-time { color: #666; font-size: 0.85em; margin-left: 10px; flex-shrink: 0; text-align: right; }
     </style>
 </head>
 <body>
@@ -519,21 +596,7 @@ var repoInfoTemplate = template.Must(template.New("info").Parse(`<!DOCTYPE html>
         <span class="label">Clone URL:</span>
         <code class="value">git clone {{.CloneURL}}</code>
     </div>
-    {{if .BrowseURL}}<p><a href="{{.BrowseURL}}">Browse files &rarr;</a></p>{{end}}
-    <h2>Recent Commits</h2>
-    {{if .Commits}}
-    <ul class="commits">
-        {{range .Commits}}
-        <li>
-            <a href="/{{$.FullPath}}/commit/{{.FullHash}}" class="commit-hash">{{.Hash}}</a>
-            <span class="commit-message" title="{{.Message}}">{{.Message}}</span>
-            <span class="commit-time">{{.Timestamp}}</span>
-        </li>
-        {{end}}
-    </ul>
-    {{else}}
     <p style="color: #666; font-style: italic;">No commits yet.</p>
-    {{end}}
 </body>
 </html>
 `))

@@ -364,8 +364,18 @@ func TestRepoInfoPage(t *testing.T) {
 	if !strings.Contains(bodyStr, "myorg/myrepo") {
 		t.Errorf("expected body to contain repo path")
 	}
-	if !strings.Contains(bodyStr, "test commit message") {
-		t.Errorf("expected body to contain commit message")
+	if !strings.Contains(bodyStr, `href="/myorg/myrepo/commits"`) {
+		t.Errorf("expected body to link to the commits page")
+	}
+
+	resp, err = http.Get(server.URL + "/myorg/myrepo/commits")
+	if err != nil {
+		t.Fatalf("failed to get commits page: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ = io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "test commit message") {
+		t.Errorf("expected commits page to list the commit, got %d", resp.StatusCode)
 	}
 	if !strings.Contains(bodyStr, ".git") {
 		t.Errorf("expected body to contain clone URL with .git")

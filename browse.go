@@ -53,6 +53,9 @@ type treePageData struct {
 	ParentHref string
 	Entries    []treeEntry
 	Readme     *blobView
+	// Repo is set when the tree is rendered as the repository's home page,
+	// adding the clone URL and a link to the commit history.
+	Repo *repoInfo
 }
 
 type blobView struct {
@@ -105,6 +108,13 @@ func (h *gitHTTPHandler) handleTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	renderTree(w, t, nil)
+}
+
+// renderTree writes the directory listing for t. When repo is non-nil the
+// page is the repository home page and also shows the clone URL and a link
+// to the commit history.
+func renderTree(w http.ResponseWriter, t *browseTarget, repo *repoInfo) {
 	entries, err := listTree(t)
 	if err != nil {
 		log.Printf("ls-tree failed: %v", err)
@@ -112,7 +122,7 @@ func (h *gitHTTPHandler) handleTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	data := treePageData{browseInfo: newBrowseInfo(t), Entries: entries}
+	data := treePageData{browseInfo: newBrowseInfo(t), Entries: entries, Repo: repo}
 	if t.path != "" {
 		data.ParentHref = browseHref(t.namespace, t.name, "tree", t.ref, parentPath(t.path))
 	}
@@ -517,6 +527,12 @@ const browseStyles = `
         .notice { padding: 30px; text-align: center; color: #6a737d; }
         .image { padding: 20px; text-align: center; }
         .image img { max-width: 100%; }
+        .clone { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; background: #f6f8fa; border: 1px solid #e1e4e8; padding: 8px 12px; border-radius: 6px; margin-bottom: 15px; font-size: 0.85em; word-break: break-all; }
+        .commits { list-style: none; margin: 0; padding: 0; }
+        .commits li { padding: 8px 15px; border-top: 1px solid #f0f0f0; display: flex; align-items: center; font-size: 0.9em; }
+        .commits li:first-child { border-top: none; }
+        .commits .msg { margin-left: 10px; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .commits .time { color: #6a737d; font-size: 0.85em; margin-left: 10px; flex-shrink: 0; }
 `
 
 var treeTemplate = template.Must(template.New("tree").Parse(`<!DOCTYPE html>
@@ -531,7 +547,9 @@ var treeTemplate = template.Must(template.New("tree").Parse(`<!DOCTYPE html>
     <div class="ref-bar">
         <span>Ref:</span> <span class="ref">{{.Ref}}</span>
         <span>at</span> <a class="ref" href="{{.RepoHref}}/commit/{{.Commit}}">{{slice .Commit 0 7}}</a>
+        {{if .Repo}}<a href="{{.RepoHref}}/commits">Commits</a>{{end}}
     </div>
+    {{with .Repo}}{{if .CloneURL}}<div class="clone">git clone {{.CloneURL}}</div>{{end}}{{end}}
     <div class="box">
         <table class="files">
             {{if .ParentHref}}<tr><td class="icon"></td><td><a href="{{.ParentHref}}">..</a></td><td></td></tr>{{end}}

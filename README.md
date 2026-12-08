@@ -28,9 +28,10 @@ git-http-server -root /path/to/repos -port 9418
 ## Web UI
 
 Visiting the server in a browser lists repositories. Each repository has pages
-for recent commits and for browsing its files:
+for browsing its files and recent commits:
 
-- `/<namespace>/<repo>` - repository overview and recent commits
+- `/<namespace>/<repo>` - file browser for the default branch, with clone URL
+- `/<namespace>/<repo>/commits` - recent commits on the default branch
 - `/<namespace>/<repo>/commit/<sha>` - a single commit and its diff
 - `/<namespace>/<repo>/tree/<ref>/<path>` - directory listing at a branch, tag or commit
 - `/<namespace>/<repo>/blob/<ref>/<path>` - file contents with line numbers
