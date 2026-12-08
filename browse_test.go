@@ -214,10 +214,62 @@ func TestBrowseNotFound(t *testing.T) {
 	}
 }
 
-func TestRepoInfoLinksToBrowser(t *testing.T) {
+func TestRepoPageShowsFileBrowser(t *testing.T) {
 	server := setupBrowseRepo(t)
-	_, body := get(t, http.DefaultClient, server.URL+"/org/repo")
-	if !strings.Contains(body, `href="/org/repo/tree/main"`) {
-		t.Errorf("repo page should link to the file browser")
+	resp, body := get(t, noRedirectClient(), server.URL+"/org/repo")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	for _, want := range []string{
+		`href="/org/repo/blob/main/README.md"`,
+		`href="/org/repo/tree/main/src"`,
+		"Hello readme",
+		"git clone http://",
+		"/org/repo.git",
+		`href="/org/repo/commits"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("repo page missing %q", want)
+		}
+	}
+}
+
+func TestEmptyRepoPageShowsCloneInstructions(t *testing.T) {
+	root := t.TempDir()
+	runGit(t, root, "init", "--bare", "org/empty.git")
+	server := httptest.NewServer(setupTestHandlerWithRoot(t, root))
+	defer server.Close()
+
+	resp, body := get(t, noRedirectClient(), server.URL+"/org/empty")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	if !strings.Contains(body, "/org/empty.git") || !strings.Contains(body, "No commits yet") {
+		t.Errorf("empty repo page should show clone URL and no commits")
+	}
+}
+
+func TestCommitsPage(t *testing.T) {
+	server := setupBrowseRepo(t)
+	resp, body := get(t, noRedirectClient(), server.URL+"/org/repo/commits")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	if !strings.Contains(body, "initial") || !strings.Contains(body, `href="/org/repo/commit/`) {
+		t.Errorf("commits page should list commits with links")
+	}
+	// Only the default branch's history is listed.
+	if strings.Contains(body, ">feature<") {
+		t.Errorf("commits page should not include commits from other branches")
+	}
+
+	resp, _ = get(t, noRedirectClient(), server.URL+"/org/repo.git/commits")
+	if resp.StatusCode != http.StatusMovedPermanently || resp.Header.Get("Location") != "/org/repo/commits" {
+		t.Errorf("expected .git redirect, got %d -> %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	resp, _ = get(t, noRedirectClient(), server.URL+"/org/missing/commits")
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("expected 404 for missing repo, got %d", resp.StatusCode)
 	}
 }
